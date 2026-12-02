@@ -100,6 +100,8 @@ export interface BoardRow {
   longevity_multiplier: number;
   implied_value_usd: number;
   est_farm_cost_usd: number;
+  farm_capital_usd: number;
+  plan_weeks: number;
   farm_steps: string[];
 }
 
@@ -271,8 +273,28 @@ export function impliedValue(p: SnapshotProtocol, f: Factors): number {
 // chains pick the gas bill, its TVL picks the position size, its age picks the qualifying
 // window. Every step names its cost and its time; nothing is a slogan.
 
-/** Gas for one on-chain action, from the chains the protocol runs on: mainnet is the dear one. */
+/**
+ * Gas for one on-chain action in dollars, by the chain the action runs on: a mainnet action is
+ * the dear one, an L2 or sidechain action is cents. A chain the table does not name rides the
+ * default below, unless the protocol also runs on Ethereum or Bitcoin, whose gas it would pay.
+ */
+const GAS_BY_CHAIN: Record<string, number> = {
+  Ethereum: 14,
+  Bitcoin: 3,
+  Tron: 1.1,
+  Avalanche: 0.5,
+  Binance: 0.3,
+  Arbitrum: 0.3,
+  Optimism: 0.2,
+  Base: 0.1,
+  Polygon: 0.05,
+  Solana: 0.02,
+};
+
+/** Gas for one on-chain action, priced on the protocol's main chain, the first its record names. */
 export function gasPerAction(p: SnapshotProtocol): number {
+  const main = p.chains[0];
+  if (main !== undefined && GAS_BY_CHAIN[main] !== undefined) return GAS_BY_CHAIN[main]!;
   if (p.chains.includes('Ethereum')) return 14;
   if (p.chains.includes('Bitcoin')) return 3;
   return 0.4;
@@ -375,7 +397,26 @@ function actionsFor(p: SnapshotProtocol, capital: number, chain: string): [strin
 
 const money = (n: number): string => (Number.isInteger(n) ? `$${n}` : `$${n.toFixed(2)}`);
 
-/** Six concrete steps for one protocol, each 20 to 600 characters with its cost and its time. */
+/**
+ * What the week's TVL move tells the plan, read off the snapshot's own change_7d: a draining
+ * protocol is farmed in halves, a compounding one is opened at once, an unreported one on
+ * schedule. The clause lands inside the plan's duration step, so every plan visibly reacts to
+ * the same figure the value model priced.
+ */
+export function momentumClause(p: SnapshotProtocol): string {
+  if (p.change_7d === null) return 'Its seven-day TVL change is unreported in the snapshot: open on schedule and let the counted weeks speak.';
+  const c = p.change_7d;
+  const mag = Math.abs(c).toFixed(1);
+  if (c <= -10) return `Its TVL fell ${mag}% in the seven days to the snapshot: open with half the position and add the rest only after two weekly snapshots stop falling.`;
+  if (c >= 10) return `Its TVL grew ${mag}% in the seven days to the snapshot: open the full position in week one, while the growth this board priced is still live.`;
+  return `Its TVL moved ${c >= 0 ? '+' : '-'}${mag}% in the seven days to the snapshot: open on the plan's schedule, neither chasing the move nor waiting it out.`;
+}
+
+/**
+ * Concrete steps for one protocol, each 20 to 600 characters with its cost and its time. Six
+ * steps for a single-chain protocol, seven for a multi-chain one: the extra step runs the
+ * position natively on its second chain too, because a launch counts native history per chain.
+ */
 export function farmSteps(p: SnapshotProtocol, age: number | null): string[] {
   const chain = p.chains.length > 0 ? p.chains[0]! : 'its main chain';
   const capital = capitalFor(p);
@@ -387,10 +428,15 @@ export function farmSteps(p: SnapshotProtocol, age: number | null): string[] {
     `Open a fresh wallet for ${p.name} alone and fund it with ${money(capital + gas * 3)} on ${chain}; a wallet shared with other farms muddies every count. Cost: about ${money(gas)} of gas to fund. Time: 10 minutes.`,
     `${open}. Cost: ${money(capital)} of position plus about ${money(gas)} of gas. Time: 20 minutes to set up.`,
     `${work}. Cost: about ${money(gas)} of gas each time. Time: 10 minutes a week.`,
-    `Keep the position live for ${weeks} weeks so it appears in at least ${weeks} weekly snapshots; ${p.name} carries ${ageNote}, and counted history is what a launch rewards. Cost: the ${money(capital)} stays in. Time: ${weeks} weeks.`,
+    `Keep the position live for ${weeks} weeks so it appears in at least ${weeks} weekly snapshots; ${p.name} carries ${ageNote}, and counted history is what a launch rewards. ${momentumClause(p)} Cost: the ${money(capital)} stays in. Time: ${weeks} weeks.`,
     `Check ${p.name}'s own points or rewards page once a week, only from the link its app publishes, and screenshot the balance. Cost: nothing; never pay a third party to check or claim. Time: 5 minutes a week.`,
     `Keep a farm log of the wallet, dates and transaction hashes, and pre-fund ${money(gas * 2)} of exit gas so a claim window can be met the day it opens. Cost: about ${money(gas)} to unwind. Time: 15 minutes.`,
   ];
+  if (p.chains.length >= 2) {
+    const second = p.chains[1]!;
+    const part = Math.max(25, Math.round(capital * 0.3));
+    steps.splice(3, 0, `From week two, move ${money(part)} of the position to ${second} and run the same position there, so the wallet's history is native on two of ${p.name}'s chains, not bridged through one. Cost: about ${money(2 + gas)} in bridge and gas fees. Time: 25 minutes, once.`);
+  }
   return steps.map((s) => (s.length > 600 ? `${s.slice(0, 596)}...` : s));
 }
 
@@ -424,6 +470,8 @@ export function buildBoard(snapshot: Snapshot, cal: Calibration): BoardRow[] {
     longevity_multiplier: s.f.longevity_multiplier,
     implied_value_usd: s.implied,
     est_farm_cost_usd: farmCost(s.p, s.f.age_days),
+    farm_capital_usd: capitalFor(s.p),
+    plan_weeks: planWeeks(s.f.age_days),
     farm_steps: farmSteps(s.p, s.f.age_days),
   }));
 }

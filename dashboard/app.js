@@ -91,7 +91,7 @@
     chains = Object.keys(ch).sort();
   })();
 
-  var calibRows = DATA.calibration.categories.slice(0, 9).map(function (c) {
+  var calibRows = DATA.calibration.categories.slice(0, 10).map(function (c) {
     return '<tr><td>' + esc(c.category) + '</td><td>' + c.peers + '</td><td>' + c.median_ratio.toFixed(3) + 'x</td><td>' + c.multiple.toFixed(3) + 'x</td></tr>';
   }).join('');
 
@@ -115,13 +115,14 @@
     '<h2>The value model</h2>' +
     '<p>Every tokenized protocol in the snapshot states what the market pays per TVL dollar. Launch Radar takes the <b>median market-cap / TVL per category</b>, winsorized and shrunk toward the global median, and prices each pre-token protocol at its own kind\'s rate — then moves it for this week\'s TVL momentum and for how long it has run with no token.</p>' +
     '<p class="formula">implied = TVL x peer multiple x momentum(7d) x longevity(age)</p>' +
+    '<p>The two moves are bounded and read off the snapshot row by row: momentum runs <b>0.78x to 1.45x</b> on the week\'s TVL change, longevity <b>0.85x to 1.15x</b> on the years run with no token. A category with fewer than three tokenized peers is too thin to price by, so its rows ride the global rate instead — the table shows which categories carry their own.</p>' +
     '<p>Nothing is hand-picked: no name, slug or figure is written into the model, and the drawer on every row shows the arithmetic. Wrapped, staked and bridged products of tokens that already trade — and exchanges — are set aside by the snapshot\'s own watchlist rule, applied to the whole board: ' + DATA.stats.set_aside + ' of them here, since a wrapper\'s launch already happened under its parent\'s name.</p>' +
     '</div>' +
     '<table class="calib"><caption>Calibration, read off the snapshot\'s tokenized protocols</caption>' +
     '<thead><tr><th>Category</th><th>Peers</th><th>Median</th><th>Multiple used</th></tr></thead><tbody>' +
     calibRows +
     '<tr><td>All categories (global)</td><td>' + DATA.calibration.peer_count + '</td><td>' + DATA.calibration.global_median.toFixed(3) + 'x</td><td>' + DATA.calibration.global_median.toFixed(3) + 'x</td></tr>' +
-    '</tbody></table></section>' +
+    '</tbody><tfoot><tr><td colspan="4">A multiple below the global rate is a category the market pays less for, not a smaller protocol: the same TVL is worth less where its kind already trades cheap.</td></tr></tfoot></table></section>' +
 
     '<section class="controls" id="board">' +
     '<div class="segments" role="group" aria-label="Board segment">' +
@@ -245,8 +246,9 @@
       '<tr><td>Longevity<span class="why">running with no token for ' + (r.age_days === null ? 'an unrecorded span' : fmtAge(r.age_days) + ' (' + r.age_days + ' days)') + '</span></td><td>' + fmtMult(r.longevity_multiplier) + '</td></tr>' +
       '<tr class="total"><td>Implied launch value</td><td>' + fmtUsd(impliedOf(r)) + '</td></tr>' +
       '</table>' +
+      '<div class="verdict"><b>Farm verdict.</b> All-in ' + fmtUsd(r.farm_capital_usd + r.est_farm_cost_usd) + ' — a ' + fmtUsd(r.farm_capital_usd) + ' position plus about ' + fmtUsd(r.est_farm_cost_usd) + ' of costs — held for ' + r.plan_weeks + ' weeks farms this ' + fmtUsd(impliedOf(r)) + ' implied launch: about ' + Math.round(impliedOf(r) / Math.max(1, r.farm_capital_usd + r.est_farm_cost_usd)).toLocaleString('en-US') + 'x of implied value per $1 all-in, if the launch comes at the peer rate.</div>' +
       '<h3>Chains</h3><div class="chips">' + (r.chains.length ? r.chains.map(function (c) { return '<span class="chip">' + esc(c) + '</span>'; }).join('') : '<span class="chip">none listed</span>') + '</div>' +
-      '<h3>Farm plan · about ' + fmtUsd(r.est_farm_cost_usd) + ' of costs beside the position</h3>' +
+      '<h3>Farm plan · ' + r.plan_weeks + ' weeks · about ' + fmtUsd(r.est_farm_cost_usd) + ' of costs beside the position</h3>' +
       '<ol class="plan">' + r.farm_steps.map(function (s) { return '<li>' + esc(s) + '</li>'; }).join('') + '</ol>' +
       '<p class="note">Implied value is this radar\'s claim from the snapshot\'s figures, not a forecast that ' + esc(r.name) + ' will issue a token. ' +
       'Farm score for this row: ' + farmScore(r).toLocaleString('en-US') + 'x of implied value per $1 of estimated farm cost.</p>';
