@@ -41,7 +41,10 @@
     return days + 'd';
   }
   function fmtMult(n) { return n.toFixed(2) + 'x'; }
-  function farmScore(row) { return Math.round(row.implied_value_usd / Math.max(1, row.est_farm_cost_usd)); }
+  // The farm wage: the expected airdrop per $1 of farm cost. The old "implied value per $1"
+  // read in the millions for the top rows, because a protocol's whole launch value is not
+  // what one farmer is paid; the airdrop is. This is the number the board sorts by as "score".
+  function farmScore(row) { return row.expected_airdrop_usd / Math.max(1, row.est_farm_cost_usd); }
 
   // The model's arithmetic, recomputed in the page from the row's stated factors: the number the
   // drawer shows is this product, so the page and board.json cannot quietly disagree.
@@ -121,15 +124,21 @@
     '</section>' +
 
     '<section class="integrity"><h2>Integrity strip — all ' + integ.protocols + ' protocols accounted for</h2>' +
-    '<p><b>' + integ.board + ' ranked</b> + <b>' + integ.tokenized + ' already trading</b> (' + integ.tokenized_with_mcap + ' with a market cap, ' + integ.priced_peers + ' priced peers) + <b>' + integ.set_aside + ' set aside</b> (' + asideLine + ') = ' + integ.protocols + '. Coverage: ' + coverLine + '. Sealed ' + esc(integ.as_of) + '; newest listing ' + (integ.newest_listing_days_before_asof === null ? 'unknown' : integ.newest_listing_days_before_asof + ' days before it') + '. Every figure here is computed from that snapshot at build time.</p>' +
+    '<div class="ichips">' +
+    '<div class="ichip"><b>' + integ.board + '</b><span>ranked</span></div>' +
+    '<div class="ichip"><b>' + integ.tokenized + '</b><span>already trading</span></div>' +
+    '<div class="ichip"><b>' + integ.set_aside + '</b><span>set aside</span></div>' +
+    '<div class="isum"><b>' + integ.board + ' + ' + integ.tokenized + ' + ' + integ.set_aside + ' = ' + integ.protocols + '</b> · ' + integ.tokenized_with_mcap + ' with a market cap, ' + integ.priced_peers + ' priced peers · set aside: ' + asideLine + '</div>' +
+    '</div>' +
+    '<p>Coverage: ' + coverLine + '. Sealed ' + esc(integ.as_of) + '; newest listing ' + (integ.newest_listing_days_before_asof === null ? 'unknown' : integ.newest_listing_days_before_asof + ' days before it') + '. Every figure here is computed from that snapshot at build time.</p>' +
     '</section>' +
 
     '<section class="model"><div>' +
     '<h2>The value model</h2>' +
-    '<p>Every tokenized protocol in the snapshot states what the market pays per TVL dollar. Launch Radar takes the <b>median market-cap / TVL per category</b>, winsorized and shrunk toward the global median, and prices each pre-token protocol at its own kind\'s rate — then moves it for this week\'s TVL momentum and for how long it has run with no token.</p>' +
-    '<p class="formula">implied = TVL x peer multiple x momentum(7d) x longevity(age)</p>' +
-    '<p>The two moves are bounded and read off the snapshot row by row: momentum runs <b>0.78x to 1.45x</b> on the week\'s TVL change, longevity <b>0.85x to 1.15x</b> on the years run with no token. A category with fewer than three tokenized peers is too thin to price by, so its rows ride the global rate instead — the table shows which categories carry their own.</p>' +
-    '<p>Nothing is hand-picked: no name, slug or figure is written into the model, and the drawer on every row shows the arithmetic. Wrapped, staked and bridged products of tokens that already trade — and exchanges — are set aside by the snapshot\'s own watchlist rule, applied to the whole board: ' + DATA.stats.set_aside + ' of them here, since a wrapper\'s launch already happened under its parent\'s name.</p>' +
+    '<p>Every tokenized protocol states what the market pays per TVL dollar. Launch Radar takes the <b>median market-cap / TVL per category</b>, winsorized and shrunk toward the global median, prices each pre-token protocol at its own kind\'s rate, then moves it for this week\'s TVL momentum and for how long it has run with no token.</p>' +
+    '<p class="formula">implied = TVL &times; peer &times; momentum(7d) &times; longevity(age)</p>' +
+    '<p>Both moves are bounded and read off each row: momentum <b>0.78x to 1.45x</b> on the week\'s TVL change, longevity <b>0.85x to 1.15x</b> on the years run with no token. A category with fewer than three tokenized peers is too thin to price by, so its rows ride the global rate instead — the table shows which categories carry their own.</p>' +
+    '<p>Nothing is hand-picked: no name, slug or figure is written into the model, and the drawer on every row shows the arithmetic. Wrapped, staked and bridged products of tokens that already trade — and exchanges — are set aside by the snapshot\'s own rule, ' + DATA.stats.set_aside + ' of them here, since a wrapper\'s launch already happened under its parent\'s name.</p>' +
     '<p class="assump">Farm verdicts assume <b>5%</b> of implied value reaches farmers as an airdrop, split across <b>10,000</b> farmers, at <b>30 min/week</b> + <b>45 min</b> setup/exit. Net $/h = (implied x 5% / 10,000 − cost) / hours — the board sorts by it, and every drawer shows its own row\'s wage.</p>' +
     '</div>' +
     '<table class="calib"><caption>Calibration, read off the snapshot\'s tokenized protocols</caption>' +
@@ -140,14 +149,14 @@
 
     '<section class="controls" id="board">' +
     '<div class="segments" role="group" aria-label="Board segment">' +
-    '<button data-seg="all">All pre-token</button><button data-seg="watch">Watchlist</button><button data-seg="early">Early, below $50M</button>' +
+    '<button data-seg="all">All pre-token</button><button data-seg="watch">Watchlist</button><button data-seg="early">Early &lt;$50M</button>' +
     '</div>' +
     '<label class="grow">Search<input type="search" id="q" placeholder="Protocol name or slug"></label>' +
     '<label>Category<select id="cat"><option value="all">All categories</option>' + categories.map(function (c) { return '<option>' + esc(c) + '</option>'; }).join('') + '</select></label>' +
     '<label>Chain<select id="chain"><option value="all">All chains</option>' + chains.map(function (c) { return '<option>' + esc(c) + '</option>'; }).join('') + '</select></label>' +
     '<label>Sort<select id="sort">' +
     '<option value="implied">Implied value</option><option value="net">Net $/hour</option><option value="tvl">TVL</option><option value="change">7d change</option>' +
-    '<option value="age">Age</option><option value="score">Farm score</option></select></label>' +
+    '<option value="age">Age</option><option value="score">Airdrop per $1 cost</option></select></label>' +
     '<div class="viewtoggle"><button id="v-board">Pre-token board</button><button id="v-live">Already trading</button></div>' +
     '</section>' +
     '<section class="boardbox"><div class="count-line" id="count"></div><div id="table"></div></section>' +
@@ -194,7 +203,7 @@
     var rows = filtered();
     var shown = state.all ? rows : rows.slice(0, 40);
     countEl.textContent = rows.length + ' protocols · ranked by ' +
-      { implied: 'implied launch value', net: 'net $ per hour of farming', tvl: 'TVL', change: '7-day TVL change', age: 'age', score: 'implied value per $1 of farm cost' }[state.sort] +
+      { implied: 'implied launch value', net: 'net $ per hour of farming', tvl: 'TVL', change: '7-day TVL change', age: 'age', score: 'expected airdrop per $1 of farm cost' }[state.sort] +
       ' · click a row for its model breakdown and farm plan';
     var html = '<table class="board"><thead><tr>' +
       '<th class="l">#</th><th class="l">Protocol</th><th>TVL</th><th>7d</th><th>Age</th><th>Peer x</th><th>Implied value</th><th>Net $/h</th><th>Farm cost</th>' +
@@ -228,7 +237,7 @@
 
   // ------------------------------------------------------------ live view
   function renderLive() {
-    countEl.textContent = DATA.live.length + ' tokenized protocols with a recorded market cap · the calibration set: these already trade, so the board shows the market\'s own values, never a model\'s';
+    countEl.textContent = 'Top ' + DATA.live.length + ' tokenized protocols by market cap · the calibration set: these already trade, so the board shows the market\'s own values, never a model\'s';
     var html = '<table class="board"><thead><tr>' +
       '<th class="l">Protocol</th><th>TVL</th><th>7d</th><th>Market cap</th><th>MCap / TVL</th>' +
       '</tr></thead><tbody>';
@@ -265,12 +274,12 @@
       '<tr><td>Longevity<span class="why">running with no token for ' + (r.age_days === null ? 'an unrecorded span' : fmtAge(r.age_days) + ' (' + r.age_days + ' days)') + '</span></td><td>' + fmtMult(r.longevity_multiplier) + '</td></tr>' +
       '<tr class="total"><td>Implied launch value</td><td>' + fmtUsd(impliedOf(r)) + '</td></tr>' +
       '</table>' +
-      '<div class="verdict"><b>Farm verdict: ' + netNote + '.</b> Expected airdrop ' + fmtUsd(r.expected_airdrop_usd) + ' (5% of the implied value, split across 10,000 farmers) minus about ' + fmtUsd(r.est_farm_cost_usd) + ' of costs, over ' + r.farm_hours + ' hours of work (' + r.plan_weeks + ' weeks at 30 minutes a week plus 45 minutes setup and exit). All-in ' + fmtUsd(r.farm_capital_usd + r.est_farm_cost_usd) + ' — a ' + fmtUsd(r.farm_capital_usd) + ' position plus about ' + fmtUsd(r.est_farm_cost_usd) + ' of costs — held for ' + r.plan_weeks + ' weeks farms this ' + fmtUsd(impliedOf(r)) + ' implied launch: about ' + Math.round(impliedOf(r) / Math.max(1, r.farm_capital_usd + r.est_farm_cost_usd)).toLocaleString('en-US') + 'x of implied value per $1 all-in, if the launch comes at the peer rate. The 5% and the 10,000 farmers are stated assumptions, not snapshot data.</div>' +
+      '<div class="verdict"><b>Farm verdict: ' + netNote + '.</b> Expected airdrop ' + fmtUsd(r.expected_airdrop_usd) + ' — 5% of the ' + fmtUsd(impliedOf(r)) + ' implied launch, split across 10,000 farmers — minus about ' + fmtUsd(r.est_farm_cost_usd) + ' of costs, over ' + r.farm_hours + ' hours of work (' + r.plan_weeks + ' weeks at 30 minutes a week plus 45 minutes setup and exit). All-in ' + fmtUsd(r.farm_capital_usd + r.est_farm_cost_usd) + ': a ' + fmtUsd(r.farm_capital_usd) + ' position plus about ' + fmtUsd(r.est_farm_cost_usd) + ' of costs, held for ' + r.plan_weeks + ' weeks. The 5% and the 10,000 farmers are stated assumptions, not snapshot data.</div>' +
       '<h3>Chains</h3><div class="chips">' + (r.chains.length ? r.chains.map(function (c) { return '<span class="chip">' + esc(c) + '</span>'; }).join('') : '<span class="chip">none listed</span>') + '</div>' +
       '<h3>Farm plan · ' + r.plan_weeks + ' weeks · about ' + fmtUsd(r.est_farm_cost_usd) + ' of costs beside the position</h3>' +
       '<ol class="plan">' + r.farm_steps.map(function (s) { return '<li>' + esc(s) + '</li>'; }).join('') + '</ol>' +
       '<p class="note">Implied value is this radar\'s claim from the snapshot\'s figures, not a forecast that ' + esc(r.name) + ' will issue a token. ' +
-      'Farm score for this row: ' + farmScore(r).toLocaleString('en-US') + 'x of implied value per $1 of estimated farm cost.</p>';
+      'Farm score for this row: about ' + (r.expected_airdrop_usd / Math.max(1, r.est_farm_cost_usd)).toFixed(1) + 'x of expected airdrop per $1 of estimated farm cost.</p>';
     drawer.hidden = false;
     document.getElementById('dclose').addEventListener('click', function () {
       state.p = null; writeHash(); render();
