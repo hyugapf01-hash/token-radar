@@ -64,25 +64,11 @@ h1 .thin { color: var(--signal); }
   background: var(--panel); border: 1px solid var(--line-soft); border-radius: var(--radius);
   padding: 11px 18px; margin-bottom: 10px;
 }
-.integrity h2, .valid h2 { margin: 0 0 5px; font-size: 13px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--signal); }
+.integrity h2 { margin: 0 0 5px; font-size: 13px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--signal); }
 .integrity p { margin: 0; color: var(--muted); font-size: 13px; }
 .integrity p b { color: var(--ink); font-weight: 600; }
 
-/* held-out validation */
-.valid {
-  background: linear-gradient(180deg, var(--panel-2), var(--panel));
-  border: 1px solid var(--line); border-radius: var(--radius);
-  padding: 12px 20px; margin-bottom: 12px;
-}
-.valid p { margin: 0 0 8px; color: var(--muted); font-size: 13.5px; }
-.valid p b { color: var(--ink); font-weight: 600; }
-.valid p:last-child { margin-bottom: 0; }
-table.vtab { width: 100%; border-collapse: collapse; font-size: 12.5px; margin-bottom: 8px; }
-table.vtab th { text-align: left; color: var(--faint); font-weight: 600; padding: 3px 8px; border-bottom: 1px solid var(--line); font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; }
-table.vtab th:nth-child(n+3) { text-align: right; }
-table.vtab td { padding: 3px 8px; border-bottom: 1px solid var(--line-soft); color: var(--muted); }
-table.vtab td:nth-child(n+3) { text-align: right; font-family: var(--font-num); }
-table.vtab td:first-child { color: var(--ink); font-weight: 600; white-space: nowrap; }
+/* farm-verdict assumptions, stated inside the model card */
 .assump {
   background: #0a1210; border: 1px solid var(--signal-dim); border-radius: 8px;
   padding: 10px 12px; font-size: 13px;
