@@ -1,22 +1,27 @@
 // Launch Radar's value model: peer-calibrated launch values, derived end to end from the snapshot.
 //
 // The idea in one paragraph. The snapshot itself holds the market's answer to "what is a protocol
-// worth per dollar of TVL": every protocol whose token already trades carries both a TVL and a
-// market cap. This model reads those ratios, winsorizes them so one mania cannot bend the scale,
-// and takes the median per category, shrunk toward the global median when a category has few
-// tokenized peers. A protocol that records no token is then valued the way the market already
-// values its kind:
+// worth": every protocol whose token already trades carries both a TVL and a market cap — and
+// across those 128 peers, market cap grows with the square root of TVL, not with TVL itself
+// (the fitted log-log slope is 0.52, not 1.0), so a linear price-per-TVL multiple overvalues the
+// giants and undervalues the early protocols a radar exists to find. This model fits that size
+// curve from the snapshot's own peers, then prices each pre-token protocol at its own kind's
+// scale — the median market-cap-per-TVL^0.52 of its category, winsorized and shrunk toward the
+// global scale when a category has few tokenized peers — moved by this week's TVL momentum and
+// by how long it has run with no token:
 //
-//   implied = TVL x peer_multiple(category) x momentum(change_7d) x longevity(age)
+//   implied = peer_scale(category) x TVL^0.52 x momentum(change_7d) x longevity(age)
 //
 // momentum rewards a TVL that is still compounding and discounts one that is draining; longevity
 // is the track record of running with no token at all, rising from 0.85 for a brand-new listing
-// toward 1.15 for a protocol that has operated tokenless for years. Two further figures ride on
-// that price without moving it: an integrity strip accounts for every protocol in the snapshot —
-// ranked, already trading, or set aside, with the reason — and each row's farm verdict is also
-// stated in net dollars per hour under stated airdrop assumptions, so a farmer can sort by the
-// wage, not only by the prize. No protocol name, slug or figure is written into the model: point
-// it at another snapshot and every number moves.
+// toward 1.15 for a protocol that has operated tokenless for years. The fit is checked, not
+// trusted: pricing each tokenized peer from the other 127 (leave-one-out) is reported beside the
+// model, so the board's reader can see how far the peers' own record carries it. Two further
+// figures ride on that price without moving it: an integrity strip accounts for every protocol
+// in the snapshot — ranked, already trading, or set aside, with the reason — and each row's farm
+// verdict is also stated in net dollars per hour under stated airdrop assumptions, so a farmer
+// can sort by the wage, not only by the prize. No protocol name, slug or figure is written into
+// the model: point it at another snapshot and every number moves.
 
 /** The snapshot's protocol entry: exactly the ten fields the sealed input carries. */
 export interface SnapshotProtocol {
@@ -42,11 +47,14 @@ export interface Snapshot {
 }
 
 /** The model's version label: the dashboard names it and the board carries it. */
-export const MODEL_VERSION = 'peer-calibrated-2';
+export const MODEL_VERSION = 'peer-calibrated-3';
 
 /** Ratio window: tokenized peers count only inside it, so outliers cannot set the scale. */
 export const RATIO_FLOOR = 0.02;
 export const RATIO_CAP = 5;
+/** The fitted size exponent is clamped to this window, so a thin or freak snapshot cannot bend it. */
+export const SIZE_EXPONENT_MIN = 0.3;
+export const SIZE_EXPONENT_MAX = 0.9;
 /** A category needs this many tokenized peers before its own median moves the blend at all. */
 export const PEER_MIN_SAMPLE = 3;
 /** Shrinkage weight: the global median counts as this many extra peers in every blend. */
@@ -72,13 +80,18 @@ export interface CalibrationRow {
   category: string;
   peers: number;
   median_ratio: number;
-  multiple: number;
+  scale: number;
+  multiple_at_100m: number;
 }
 
-/** The whole calibration: the global scale, plus one row per category that has any tokenized peer. */
+/** The whole calibration: the fitted size curve, the global scale, plus one row per category that has any tokenized peer. */
 export interface Calibration {
   global_median: number;
   peer_count: number;
+  size_exponent: number;
+  global_scale: number;
+  scale_floor: number;
+  scale_cap: number;
   categories: CalibrationRow[];
 }
 
@@ -87,6 +100,9 @@ export interface Factors {
   peer_multiple: number;
   peer_count: number;
   category_median: number;
+  peer_scale: number;
+  tvl_power: number;
+  size_exponent: number;
   momentum_multiplier: number;
   longevity_multiplier: number;
   age_days: number | null;
@@ -107,6 +123,9 @@ export interface BoardRow {
   age_days: number | null;
   peer_multiple: number;
   peer_count: number;
+  peer_scale: number;
+  tvl_power: number;
+  size_exponent: number;
   momentum_multiplier: number;
   longevity_multiplier: number;
   implied_value_usd: number;
@@ -147,6 +166,14 @@ export interface Integrity {
   listed_unknown: number;
 }
 
+/** The held-out check: pricing each tokenized peer from the other peers, leave-one-out. */
+export interface Validation {
+  peers: number;
+  spearman: number;
+  median_log_err: number;
+  within_2x: number;
+}
+
 /** Everything the dashboard renders. */
 export interface RadarData {
   as_of: string;
@@ -154,6 +181,7 @@ export interface RadarData {
   floor_usd: number;
   model_version: string;
   calibration: Calibration;
+  validation: Validation | null;
   integrity: Integrity;
   stats: { protocols: number; pre_token: number; tokenized: number; watchlist: number; board: number; set_aside: number; live: number };
   rows: BoardRow[];
@@ -231,31 +259,93 @@ function median(values: number[]): number {
   return s.length % 2 === 1 ? s[mid]! : (s[mid - 1]! + s[mid]!) / 2;
 }
 
+/** A sorted list's value at a quantile, by nearest rank. */
+function quantileSorted(sorted: number[], q: number): number {
+  return sorted[Math.min(sorted.length - 1, Math.max(0, Math.floor(q * sorted.length)))]!;
+}
+
 /**
- * The calibration: what the market pays per TVL dollar, globally and per category. A category's
- * multiple is its winsorized median shrunk toward the global median by PEER_SHRINKAGE phantom
- * peers; a category under PEER_MIN_SAMPLE tokenized peers simply takes the global median.
+ * The size exponent: the ordinary-least-squares slope of log market cap on log TVL over the
+ * tokenized peers, clamped to its window. On this snapshot it is 0.52: market cap grows with
+ * the square root of TVL, so a linear multiple would price a $2.7B protocol at the same rate
+ * as a $50M one in its category. Two peers cannot fit a slope; the fallback is 1.0, the old
+ * linear reading, so a thin snapshot still yields a board.
+ */
+export function fitSizeExponent(peers: SnapshotProtocol[]): number {
+  if (peers.length < 2) return 1;
+  const xs = peers.map((p) => Math.log(p.tvl_usd));
+  const ys = peers.map((p) => Math.log(p.mcap_usd!));
+  const mx = xs.reduce((a, b) => a + b, 0) / xs.length;
+  const my = ys.reduce((a, b) => a + b, 0) / ys.length;
+  let cov = 0;
+  let vx = 0;
+  for (let i = 0; i < xs.length; i++) {
+    cov += (xs[i]! - mx) * (ys[i]! - my);
+    vx += (xs[i]! - mx) ** 2;
+  }
+  if (vx === 0) return 1;
+  return Math.min(SIZE_EXPONENT_MAX, Math.max(SIZE_EXPONENT_MIN, cov / vx));
+}
+
+/** One peer's scale at an exponent: the market cap its TVL^exponent carries. */
+function peerScale(p: SnapshotProtocol, exponent: number): number {
+  return p.mcap_usd! / Math.pow(p.tvl_usd, exponent);
+}
+
+/**
+ * The calibration: what the market pays, globally and per category, on the fitted size curve.
+ * A category's scale is its winsorized median (the 5th to 95th percentile of the peers' scales
+ * caps the extremes) shrunk toward the global scale by PEER_SHRINKAGE phantom peers; a
+ * category under PEER_MIN_SAMPLE tokenized peers simply takes the global scale. The median
+ * market-cap/TVL ratio rides along for context, and the multiple at $100M TVL puts the scale
+ * back into the familiar per-dollar terms at one reference size.
  */
 export function calibrate(protocols: SnapshotProtocol[]): Calibration {
   const peers = protocols.filter(isPeer);
   const globalMedian = median(peers.map((p) => clampRatio(p.mcap_usd! / p.tvl_usd)));
+  const exponent = fitSizeExponent(peers);
+  const scales = peers.map((p) => peerScale(p, exponent)).sort((a, b) => a - b);
+  const scaleFloor = scales.length > 0 ? quantileSorted(scales, 0.05) : 0;
+  const scaleCap = scales.length > 0 ? quantileSorted(scales, 0.95) : 0;
+  const winsor = (s: number): number => Math.min(scaleCap, Math.max(scaleFloor, s));
+  const globalScale = scales.length > 0 ? median(peers.map((p) => winsor(peerScale(p, exponent)))) : 0;
   const ratiosByCategory = new Map<string, number[]>();
+  const scalesByCategory = new Map<string, number[]>();
   for (const p of peers) {
     if (p.category === null) continue;
-    const list = ratiosByCategory.get(p.category) ?? [];
-    list.push(clampRatio(p.mcap_usd! / p.tvl_usd));
-    ratiosByCategory.set(p.category, list);
+    const ratios = ratiosByCategory.get(p.category) ?? [];
+    ratios.push(clampRatio(p.mcap_usd! / p.tvl_usd));
+    ratiosByCategory.set(p.category, ratios);
+    const sc = scalesByCategory.get(p.category) ?? [];
+    sc.push(winsor(peerScale(p, exponent)));
+    scalesByCategory.set(p.category, sc);
   }
   const categories: CalibrationRow[] = [];
   for (const [category, ratios] of ratiosByCategory) {
     const med = median(ratios);
-    const multiple = ratios.length >= PEER_MIN_SAMPLE
-      ? (ratios.length * med + PEER_SHRINKAGE * globalMedian) / (ratios.length + PEER_SHRINKAGE)
-      : globalMedian;
-    categories.push({ category, peers: ratios.length, median_ratio: round4(med), multiple: round4(multiple) });
+    const catScales = scalesByCategory.get(category)!;
+    const catMedian = median(catScales);
+    const scale = catScales.length >= PEER_MIN_SAMPLE
+      ? (catScales.length * catMedian + PEER_SHRINKAGE * globalScale) / (catScales.length + PEER_SHRINKAGE)
+      : globalScale;
+    categories.push({
+      category,
+      peers: ratios.length,
+      median_ratio: round4(med),
+      scale: Math.round(scale * 100) / 100,
+      multiple_at_100m: round4(scale * Math.pow(100_000_000, exponent - 1)),
+    });
   }
   categories.sort((a, b) => b.peers - a.peers || bySlugAsc(a.category, b.category));
-  return { global_median: round4(globalMedian), peer_count: peers.length, categories };
+  return {
+    global_median: round4(globalMedian),
+    peer_count: peers.length,
+    size_exponent: round4(exponent),
+    global_scale: Math.round(globalScale * 100) / 100,
+    scale_floor: Math.round(scaleFloor * 100) / 100,
+    scale_cap: Math.round(scaleCap * 100) / 100,
+    categories,
+  };
 }
 
 /** The category's calibration row, or null when it has no tokenized peers and rides the global scale. */
@@ -277,24 +367,29 @@ export function longevityOf(age: number | null): number {
   return LONGEVITY_FLOOR + LONGEVITY_RANGE * (age / (age + AGE_SCALE_DAYS));
 }
 
-/** Every factor the model applies to one protocol, with the peer evidence behind the multiple. */
+/** Every factor the model applies to one protocol, with the peer evidence behind the scale. */
 export function factorsFor(p: SnapshotProtocol, asOf: string, cal: Calibration): Factors {
   const age = ageDays(asOf, p.listed_at);
   const row = calibrationFor(cal, p.category);
   const usesCategory = row !== null && row.peers >= PEER_MIN_SAMPLE;
+  const peerScale = usesCategory ? row.scale : cal.global_scale;
+  const tvlPower = Math.pow(p.tvl_usd, cal.size_exponent);
   return {
-    peer_multiple: usesCategory ? row.multiple : cal.global_median,
+    peer_multiple: round4(peerScale * Math.pow(p.tvl_usd, cal.size_exponent - 1)),
     peer_count: usesCategory ? row.peers : cal.peer_count,
     category_median: row !== null ? row.median_ratio : cal.global_median,
+    peer_scale: peerScale,
+    tvl_power: Math.round(tvlPower),
+    size_exponent: cal.size_exponent,
     momentum_multiplier: round4(momentumOf(p.change_7d)),
     longevity_multiplier: round4(longevityOf(age)),
     age_days: age,
   };
 }
 
-/** The implied launch value: TVL priced at the peer multiple, moved by momentum and longevity. */
+/** The implied launch value: the peer scale times TVL raised to the fitted exponent, moved by momentum and longevity. */
 export function impliedValue(p: SnapshotProtocol, f: Factors): number {
-  const raw = p.tvl_usd * f.peer_multiple * f.momentum_multiplier * f.longevity_multiplier;
+  const raw = f.peer_scale * f.tvl_power * f.momentum_multiplier * f.longevity_multiplier;
   return Math.max(1, Math.round(raw));
 }
 
@@ -317,6 +412,71 @@ export function netPerHour(implied: number, cost: number, hours: number): number
 /** The expected airdrop per farmer behind the verdict, in dollars. */
 export function expectedAirdrop(implied: number): number {
   return Math.round(((implied * AIRDROP_SHARE) / ASSUMED_FARMERS) * 100) / 100;
+}
+
+/** Ranks with average ranks for ties, for the validation's rank correlation. */
+function ranks(values: number[]): number[] {
+  const order = values.map((v, i) => ({ v, i })).sort((a, b) => a.v - b.v);
+  const out = new Array<number>(values.length);
+  let k = 0;
+  while (k < order.length) {
+    let j = k;
+    while (j + 1 < order.length && order[j + 1]!.v === order[k]!.v) j++;
+    const avg = (k + j) / 2 + 1;
+    for (let t = k; t <= j; t++) out[order[t]!.i] = avg;
+    k = j + 1;
+  }
+  return out;
+}
+
+/** Spearman's rank correlation between two equal-length lists. */
+function spearman(a: number[], b: number[]): number {
+  const ra = ranks(a);
+  const rb = ranks(b);
+  const n = a.length;
+  const ma = ra.reduce((x, y) => x + y, 0) / n;
+  const mb = rb.reduce((x, y) => x + y, 0) / n;
+  let cov = 0;
+  let va = 0;
+  let vb = 0;
+  for (let i = 0; i < n; i++) {
+    cov += (ra[i]! - ma) * (rb[i]! - mb);
+    va += (ra[i]! - ma) ** 2;
+    vb += (rb[i]! - mb) ** 2;
+  }
+  if (va === 0 || vb === 0) return 0;
+  return cov / Math.sqrt(va * vb);
+}
+
+/**
+ * The held-out check: for each tokenized peer, refit the exponent and the scales on the other
+ * peers alone and price it, then compare with its real market cap. Null under ten peers: too
+ * few to say anything. The refit per fold is the honest version — the peer under test never
+ * sets its own scale.
+ */
+export function validateCalibration(protocols: SnapshotProtocol[], asOf: string): Validation | null {
+  const peers = protocols.filter(isPeer);
+  if (peers.length < 10) return null;
+  const preds: number[] = [];
+  const actuals: number[] = [];
+  const errs: number[] = [];
+  for (let i = 0; i < peers.length; i++) {
+    const p = peers[i]!;
+    const rest = peers.filter((_, j) => j !== i);
+    const cal = calibrate(rest);
+    const f = factorsFor(p, asOf, cal);
+    const pred = impliedValue(p, f);
+    preds.push(pred);
+    actuals.push(p.mcap_usd!);
+    errs.push(Math.abs(Math.log(pred / p.mcap_usd!)));
+  }
+  errs.sort((a, b) => a - b);
+  return {
+    peers: peers.length,
+    spearman: Math.round(spearman(preds, actuals) * 1000) / 1000,
+    median_log_err: Math.round(errs[Math.floor(errs.length / 2)]! * 1000) / 1000,
+    within_2x: Math.round((errs.filter((e) => e <= Math.log(2)).length / errs.length) * 1000) / 1000,
+  };
 }
 
 // ---------------------------------------------------------------- farm plans
@@ -581,6 +741,9 @@ export function buildBoard(snapshot: Snapshot, cal: Calibration): BoardRow[] {
       age_days: s.f.age_days,
       peer_multiple: s.f.peer_multiple,
       peer_count: s.f.peer_count,
+      peer_scale: s.f.peer_scale,
+      tvl_power: s.f.tvl_power,
+      size_exponent: s.f.size_exponent,
       momentum_multiplier: s.f.momentum_multiplier,
       longevity_multiplier: s.f.longevity_multiplier,
       implied_value_usd: s.implied,
@@ -624,6 +787,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     floor_usd: snapshot.floor_usd,
     model_version: MODEL_VERSION,
     calibration: cal,
+    validation: validateCalibration(snapshot.protocols, snapshot.as_of),
     integrity: buildIntegrity(snapshot, board),
     stats: {
       protocols: snapshot.protocols.length,

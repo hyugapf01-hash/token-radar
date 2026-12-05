@@ -45,11 +45,14 @@
   // read in the millions for the top rows, because a protocol's whole launch value is not
   // what one farmer is paid; the airdrop is. This is the number the board sorts by as "score".
   function farmScore(row) { return row.expected_airdrop_usd / Math.max(1, row.est_farm_cost_usd); }
+  function fmtInt(n) { return String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ','); }
+  // A scale back into per-dollar terms at $100M TVL, so categories read as familiar multiples.
+  function multAt100m(scale) { return scale * Math.pow(100000000, DATA.calibration.size_exponent - 1); }
 
   // The model's arithmetic, recomputed in the page from the row's stated factors: the number the
   // drawer shows is this product, so the page and board.json cannot quietly disagree.
   function impliedOf(row) {
-    return Math.max(1, Math.round(row.tvl_usd * row.peer_multiple * row.momentum_multiplier * row.longevity_multiplier));
+    return Math.max(1, Math.round(row.peer_scale * row.tvl_power * row.momentum_multiplier * row.longevity_multiplier));
   }
 
   // ------------------------------------------------------------ state
@@ -100,8 +103,14 @@
   })();
 
   var calibRows = DATA.calibration.categories.slice(0, 10).map(function (c) {
-    return '<tr><td>' + esc(c.category) + '</td><td>' + c.peers + '</td><td>' + c.median_ratio.toFixed(3) + 'x</td><td>' + c.multiple.toFixed(3) + 'x</td></tr>';
+    return '<tr><td>' + esc(c.category) + '</td><td>' + c.peers + '</td><td>' + c.median_ratio.toFixed(3) + 'x</td><td>' + c.multiple_at_100m.toFixed(3) + 'x</td></tr>';
   }).join('');
+
+  var validLine = '';
+  if (DATA.validation) {
+    var v = DATA.validation;
+    validLine = '<p>Held out, not trusted: pricing each of the <b>' + v.peers + '</b> tokenized peers from the other ' + (v.peers - 1) + ' alone, the model ranks their real market caps with rank correlation <b>' + v.spearman.toFixed(2) + '</b> and lands within 2x of the real cap for <b>' + Math.round(v.within_2x * 100) + '%</b> of them (median miss ' + Math.exp(v.median_log_err).toFixed(1) + 'x). The market is noisy — the check is shown so the fit is judged, not trusted.</p>';
+  }
 
   var integ = DATA.integrity;
   var coverLine = integ.coverage.map(function (c) { return esc(c.field) + ' ' + c.pct + '%'; }).join(' · ');
@@ -135,17 +144,18 @@
 
     '<section class="model"><div>' +
     '<h2>The value model</h2>' +
-    '<p>Every tokenized protocol states what the market pays per TVL dollar. Launch Radar takes the <b>median market-cap / TVL per category</b>, winsorized and shrunk toward the global median, prices each pre-token protocol at its own kind\'s rate, then moves it for this week\'s TVL momentum and for how long it has run with no token.</p>' +
-    '<p class="formula">implied = TVL &times; peer &times; momentum(7d) &times; longevity(age)</p>' +
-    '<p>Both moves are bounded and read off each row: momentum <b>0.78x to 1.45x</b> on the week\'s TVL change, longevity <b>0.85x to 1.15x</b> on the years run with no token. A category with fewer than three tokenized peers is too thin to price by, so its rows ride the global rate instead — the table shows which categories carry their own.</p>' +
+    '<p>The market does not pay per TVL dollar: across the <b>' + DATA.calibration.peer_count + ' tokenized peers</b>, market cap grows with TVL to the power <b>' + DATA.calibration.size_exponent.toFixed(2) + '</b> — the slope fitted from the peers\' own record — so a linear multiple would overprice the giants and miss the early protocols a radar exists to find. Launch Radar fits that size curve, takes each category\'s <b>scale</b> (its median market-cap-per-TVL^' + DATA.calibration.size_exponent.toFixed(2) + ', winsorized and shrunk toward the global scale), and prices each pre-token protocol at its own kind\'s rate, then moves it for this week\'s TVL momentum and for how long it has run with no token.</p>' +
+    '<p class="formula">implied = peer scale &times; TVL^' + DATA.calibration.size_exponent.toFixed(2) + ' &times; momentum(7d) &times; longevity(age)</p>' +
+    validLine +
+    '<p>Both moves are bounded and read off each row: momentum <b>0.78x to 1.45x</b> on the week\'s TVL change, longevity <b>0.85x to 1.15x</b> on the years run with no token. A category with fewer than three tokenized peers is too thin to price by, so its rows ride the global scale instead — the table shows which categories carry their own.</p>' +
     '<p>Nothing is hand-picked: no name, slug or figure is written into the model, and the drawer on every row shows the arithmetic. Wrapped, staked and bridged products of tokens that already trade — and exchanges — are set aside by the snapshot\'s own rule, ' + DATA.stats.set_aside + ' of them here, since a wrapper\'s launch already happened under its parent\'s name.</p>' +
     '<p class="assump">Farm verdicts assume <b>5%</b> of implied value reaches farmers as an airdrop, split across <b>10,000</b> farmers, at <b>30 min/week</b> + <b>45 min</b> setup/exit. Net $/h = (implied x 5% / 10,000 − cost) / hours — the board sorts by it, and every drawer shows its own row\'s wage.</p>' +
     '</div>' +
     '<table class="calib"><caption>Calibration, read off the snapshot\'s tokenized protocols</caption>' +
-    '<thead><tr><th>Category</th><th>Peers</th><th>Median</th><th>Multiple used</th></tr></thead><tbody>' +
+    '<thead><tr><th>Category</th><th>Peers</th><th>Median mcap/TVL</th><th>At $100M TVL</th></tr></thead><tbody>' +
     calibRows +
-    '<tr><td>All categories (global)</td><td>' + DATA.calibration.peer_count + '</td><td>' + DATA.calibration.global_median.toFixed(3) + 'x</td><td>' + DATA.calibration.global_median.toFixed(3) + 'x</td></tr>' +
-    '</tbody><tfoot><tr><td colspan="4">A multiple below the global rate is a category the market pays less for, not a smaller protocol: the same TVL is worth less where its kind already trades cheap.</td></tr></tfoot></table></section>' +
+    '<tr><td>All categories (global)</td><td>' + DATA.calibration.peer_count + '</td><td>' + DATA.calibration.global_median.toFixed(3) + 'x</td><td>' + multAt100m(DATA.calibration.global_scale).toFixed(3) + 'x</td></tr>' +
+    '</tbody><tfoot><tr><td colspan="4">The last column puts each category\'s fitted scale back into per-dollar terms at $100M of TVL, so categories compare as multiples; a scale below the global one is a kind the market pays less for, not a smaller protocol.</td></tr></tfoot></table></section>' +
 
     '<section class="controls" id="board">' +
     '<div class="segments" role="group" aria-label="Board segment">' +
@@ -257,8 +267,8 @@
     if (!r || state.view === 'live') { drawer.hidden = true; drawer.innerHTML = ''; return; }
     var cal = DATA.calibration.categories.filter(function (c) { return c.category === r.category; })[0];
     var peerWhy = cal && cal.peers >= 3
-      ? cal.peers + ' tokenized ' + esc(r.category) + ' peers, median ' + cal.median_ratio.toFixed(3) + 'x, shrunk toward the global ' + DATA.calibration.global_median.toFixed(3) + 'x'
-      : 'too few tokenized peers in this category: the global median of ' + DATA.calibration.peer_count + ' peers carries it';
+      ? cal.peers + ' tokenized ' + esc(r.category) + ' peers, scale ' + fmtInt(r.peer_scale) + ' (median mcap per TVL^' + r.size_exponent.toFixed(2) + ', winsorized, shrunk toward the global ' + fmtInt(DATA.calibration.global_scale) + ')'
+      : 'too few tokenized peers in this category: the global scale of ' + DATA.calibration.peer_count + ' peers carries it';
     var netNote = r.net_per_hour_usd >= 0
       ? 'pays about ' + fmtNet(r.net_per_hour_usd) + ' per hour of work'
       : 'does NOT pay at the stated assumptions — the expected airdrop is below the farm cost';
@@ -269,7 +279,8 @@
       '<h3>Why this value</h3>' +
       '<table class="factors">' +
       '<tr><td>TVL<span class="why">the protocol\'s own figure in the snapshot</span></td><td>' + fmtUsd(r.tvl_usd) + '</td></tr>' +
-      '<tr><td>Peer multiple<span class="why">' + peerWhy + '</span></td><td>' + fmtMult(r.peer_multiple) + '</td></tr>' +
+      '<tr><td>Peer scale<span class="why">' + peerWhy + '</span></td><td>' + fmtInt(r.peer_scale) + '</td></tr>' +
+      '<tr><td>Size curve<span class="why">TVL^' + r.size_exponent.toFixed(2) + ' = ' + fmtInt(r.tvl_power) + ' at this size, so the scale means an effective ' + fmtMult(r.peer_multiple) + ' per TVL dollar here</span></td><td>' + fmtInt(r.tvl_power) + '</td></tr>' +
       '<tr><td>Momentum<span class="why">TVL change over 7 days: ' + (r.change_7d === null ? 'unreported, counted neutral' : (r.change_7d > 0 ? '+' : '') + r.change_7d.toFixed(1) + '%') + '</span></td><td>' + fmtMult(r.momentum_multiplier) + '</td></tr>' +
       '<tr><td>Longevity<span class="why">running with no token for ' + (r.age_days === null ? 'an unrecorded span' : fmtAge(r.age_days) + ' (' + r.age_days + ' days)') + '</span></td><td>' + fmtMult(r.longevity_multiplier) + '</td></tr>' +
       '<tr class="total"><td>Implied launch value</td><td>' + fmtUsd(impliedOf(r)) + '</td></tr>' +
